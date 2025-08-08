@@ -20,6 +20,7 @@ export type TabReloader = {
 
 const storage = new Storage();
 let runningProfiles: RunningProfile[] = [];
+let isReloading = false;
 
 storage.watch({
   options: ({ newValue }) => {
@@ -103,43 +104,67 @@ const collectLinks = (profile: Profile) => {
   return links;
 };
 
-window.setInterval(() => {
-  for (const runningProfile of runningProfiles) {
-    const links = collectLinks(runningProfile.profile);
-    runningProfile.links = [];
-    for (const link of links) {
-      const href = link.href;
-      const url = new URL(href);
-      url.searchParams.delete('x-reload');
-      runningProfile.links.push(url.toString());
-      url.searchParams.set('x-reload', '' + Date.now());
-      let lastModified = link.getAttribute('data-last-modified');
+const scheduleReload = () => {
+  if (isReloading) return;
 
-      fetch(url.toString(), {
-        method: 'HEAD',
-        mode: 'no-cors',
-        cache: 'no-cache',
-        credentials: 'omit',
-        redirect: 'follow',
-        referrerPolicy: 'no-referrer',
-      }).then((response) => {
-        const headerLastModified = response.headers.get('last-modified');
-        if (lastModified !== headerLastModified) {
-          if (lastModified) {
-            if (link.hasAttribute('data-x-force-reload')) {
-              window.location.reload();
-              return;
-            }
-          }
-          link.setAttribute('data-last-modified', headerLastModified || '');
-          link.href = url.toString();
+  setTimeout(async () => {
+    if (isReloading) return;
+    isReloading = true;
+
+    try {
+      const fetchPromises: Promise<void>[] = [];
+
+      for (const runningProfile of runningProfiles) {
+        const links = collectLinks(runningProfile.profile);
+        runningProfile.links = [];
+        for (const link of links) {
+          const href = link.href;
+          const url = new URL(href);
+          url.searchParams.delete('x-reload');
+          runningProfile.links.push(url.toString());
+          url.searchParams.set('x-reload', '' + Date.now());
+          let lastModified = link.getAttribute('data-last-modified');
+
+          const fetchPromise = fetch(url.toString(), {
+            method: 'HEAD',
+            mode: 'no-cors',
+            cache: 'no-cache',
+            credentials: 'omit',
+            redirect: 'follow',
+            referrerPolicy: 'no-referrer',
+          })
+            .then((response) => {
+              const headerLastModified = response.headers.get('last-modified');
+              if (lastModified !== headerLastModified) {
+                if (lastModified) {
+                  if (link.hasAttribute('data-x-force-reload')) {
+                    window.location.reload();
+                    return;
+                  }
+                }
+                link.setAttribute('data-last-modified', headerLastModified || '');
+                link.href = url.toString();
+              }
+            })
+            .catch(() => {
+              // Ignore fetch errors to prevent stopping the reloader
+            });
+
+          fetchPromises.push(fetchPromise);
         }
-      });
-    }
-  }
+      }
 
-  sendToBackground({
-    name: 'reloader',
-    body: runningProfiles,
-  }).then(() => console.log);
-}, 2000);
+      await Promise.all(fetchPromises);
+
+      await sendToBackground({
+        name: 'reloader',
+        body: runningProfiles,
+      });
+    } finally {
+      isReloading = false;
+      scheduleReload();
+    }
+  }, 2000);
+};
+
+scheduleReload();

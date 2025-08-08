@@ -16,9 +16,6 @@ export default function Profiles() {
       </Form.Item>
       <Form.Item dependencies={[['reloader', 'enabled']]}>
         {({ getFieldValue }) => {
-          if (!getFieldValue(['reloader', 'enabled'])) {
-            return null;
-          }
           return (
             <Card
               size="small"
